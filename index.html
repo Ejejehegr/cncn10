@@ -272,6 +272,42 @@
     color: var(--muted);
     font-size: 14px;
   }
+
+  .opt:disabled, .tf-btn:disabled {
+    cursor: default;
+    opacity: 0.92;
+  }
+  .opt.locked-dim {
+    opacity: 0.55;
+  }
+  .tab.tab-wrong {
+    border-color: var(--bad-border);
+    color: #b91c1c;
+    background: var(--bad-bg);
+  }
+  .tab.tab-wrong.active {
+    background: var(--bad);
+    color: #fff;
+    border-color: var(--bad);
+  }
+  .wrong-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .btn-retry-wrong {
+    background: var(--bad);
+    color: #fff;
+    border: none;
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-retry-wrong:active { opacity: 0.85; }
+
 </style>
 </head>
 <body>
@@ -659,38 +695,51 @@ const QUESTIONS = [
   ]}
 ];
 
-let activeLesson = 6;
+let activeLesson = 6; // 6..10 or "wrong"
 let activeFilter = "all";
 let answers = {}; // key: question index -> number (mcq) or { subIdx: boolean }
+let wrongAnswers = {}; // separate answer state when retrying in "Câu sai" tab
+let wrongBank = {}; // key: question index -> true if ever answered wrong in normal mode
 
 function getKey(idx) { return String(idx); }
 
-function isQuestionAnswered(q, idx) {
-  const a = answers[getKey(idx)];
+function getStore() {
+  return activeLesson === "wrong" ? wrongAnswers : answers;
+}
+
+function isQuestionAnswered(q, idx, store = answers) {
+  const a = store[getKey(idx)];
   if (q.type === "mcq") return a !== undefined;
   return a && Object.keys(a).length === q.items.length;
 }
 
-function isQuestionCorrect(q, idx) {
-  const a = answers[getKey(idx)];
+function isQuestionCorrect(q, idx, store = answers) {
+  const a = store[getKey(idx)];
   if (q.type === "mcq") return a === q.ans;
   if (!a || Object.keys(a).length < q.items.length) return false;
   return q.items.every((it, sIdx) => a[sIdx] === it.ans);
 }
 
-function isQuestionWrong(q, idx) {
-  const a = answers[getKey(idx)];
+function isQuestionWrong(q, idx, store = answers) {
+  const a = store[getKey(idx)];
   if (q.type === "mcq") return a !== undefined && a !== q.ans;
   if (!a) return false;
   return q.items.some((it, sIdx) => a[sIdx] !== undefined && a[sIdx] !== it.ans);
 }
 
+function getWrongIndices() {
+  return Object.keys(wrongBank).filter(k => wrongBank[k]).map(Number).sort((a, b) => a - b);
+}
+
 function renderTabs() {
   const el = document.getElementById("tabs");
-  el.innerHTML = LESSON_META.map(m => {
+  const wrongCnt = getWrongIndices().length;
+  const lessonTabs = LESSON_META.map(m => {
     const cnt = QUESTIONS.filter(q => q.lesson === m.id).length;
     return `<button class="tab ${activeLesson === m.id ? 'active' : ''}" onclick="setLesson(${m.id})">${m.title} (${cnt})</button>`;
   }).join("");
+  const wrongTab = `<button class="tab tab-wrong ${activeLesson === 'wrong' ? 'active' : ''}" onclick="setLesson('wrong')">Câu sai (${wrongCnt})</button>`;
+  el.innerHTML = lessonTabs + wrongTab;
 }
 
 function setLesson(id) {
@@ -708,9 +757,9 @@ function setFilter(f) {
 function updateStats() {
   let total = QUESTIONS.length, done = 0, ok = 0, bad = 0;
   QUESTIONS.forEach((q, idx) => {
-    if (isQuestionAnswered(q, idx)) {
+    if (isQuestionAnswered(q, idx, answers)) {
       done++;
-      if (isQuestionCorrect(q, idx)) ok++;
+      if (isQuestionCorrect(q, idx, answers)) ok++;
       else bad++;
     }
   });
@@ -721,48 +770,112 @@ function updateStats() {
 }
 
 function pickMcq(idx, optIdx) {
-  answers[getKey(idx)] = optIdx;
+  const store = getStore();
+  const k = getKey(idx);
+  // Lock: if already answered, do not allow changing
+  if (store[k] !== undefined) return;
+  store[k] = optIdx;
+  if (activeLesson !== "wrong" && optIdx !== QUESTIONS[idx].ans) {
+    wrongBank[k] = true;
+  }
   updateStats();
+  renderTabs();
   renderList();
 }
 
 function pickTf(idx, sIdx, val) {
+  const store = getStore();
   const k = getKey(idx);
-  if (!answers[k]) answers[k] = {};
-  answers[k][sIdx] = val;
+  if (!store[k]) store[k] = {};
+  // Lock: if this sub-item already answered, do not allow changing
+  if (store[k][sIdx] !== undefined) return;
+  store[k][sIdx] = val;
+  if (activeLesson !== "wrong" && val !== QUESTIONS[idx].items[sIdx].ans) {
+    wrongBank[k] = true;
+  }
   updateStats();
+  renderTabs();
+  renderList();
+}
+
+function retryWrongRound() {
+  wrongAnswers = {};
+  renderList();
+}
+
+function clearFixedWrong() {
+  const list = getWrongIndices();
+  let removed = 0;
+  list.forEach(idx => {
+    const q = QUESTIONS[idx];
+    if (isQuestionAnswered(q, idx, wrongAnswers) && isQuestionCorrect(q, idx, wrongAnswers)) {
+      delete wrongBank[getKey(idx)];
+      delete wrongAnswers[getKey(idx)];
+      removed++;
+    }
+  });
+  renderTabs();
   renderList();
 }
 
 function resetAll() {
-  if (Object.keys(answers).length === 0) return;
+  if (Object.keys(answers).length === 0 && Object.keys(wrongBank).length === 0) return;
   if (confirm("Xóa toàn bộ kết quả đã làm để làm lại từ đầu?")) {
     answers = {};
+    wrongAnswers = {};
+    wrongBank = {};
     updateStats();
+    renderTabs();
     renderList();
   }
 }
 
 function renderList() {
-  const meta = LESSON_META.find(m => m.id === activeLesson);
-  const inLesson = QUESTIONS.map((q, idx) => ({ q, idx })).filter(x => x.q.lesson === activeLesson);
-  document.getElementById("banner").innerHTML = `<h2>${meta.full}</h2><p>${inLesson.length} câu hỏi (gồm trắc nghiệm nhiều lựa chọn và Đúng/Sai). Nhấn vào đáp án để kiểm tra ngay.</p>`;
-
-  const filtered = inLesson.filter(({ q, idx }) => {
-    if (activeFilter === "todo") return !isQuestionAnswered(q, idx);
-    if (activeFilter === "wrong") return isQuestionWrong(q, idx);
-    return true;
-  });
-
+  const store = getStore();
   const listEl = document.getElementById("list");
-  if (!filtered.length) {
-    listEl.innerHTML = `<div class="empty">Không có câu hỏi nào phù hợp bộ lọc hiện tại.</div>`;
-    return;
+  const filterBar = document.querySelector(".filter-bar");
+
+  let itemsToRender = [];
+  if (activeLesson === "wrong") {
+    filterBar.style.display = "none";
+    const wIdx = getWrongIndices();
+    itemsToRender = wIdx.map(idx => ({ q: QUESTIONS[idx], idx }));
+    const retryDone = itemsToRender.filter(({ q, idx }) => isQuestionAnswered(q, idx, wrongAnswers)).length;
+    const retryOk = itemsToRender.filter(({ q, idx }) => isQuestionAnswered(q, idx, wrongAnswers) && isQuestionCorrect(q, idx, wrongAnswers)).length;
+    document.getElementById("banner").innerHTML = `
+      <h2>Luyện lại các câu đã làm sai</h2>
+      <p>Đang có <b>${wIdx.length}</b> câu trong danh sách sai · Đã làm lại: <b>${retryDone}/${wIdx.length}</b> (Đúng: <b>${retryOk}</b>). Chọn 1 lần là khóa đáp án.</p>
+      ${wIdx.length ? `<div class="wrong-actions">
+        <button class="btn-retry-wrong" onclick="retryWrongRound()">↺ Làm lại đợt câu sai</button>
+        ${retryOk > 0 ? `<button class="btn-reset" onclick="clearFixedWrong()">✓ Bỏ ${retryOk} câu đã sửa đúng</button>` : ""}
+      </div>` : ""}
+    `;
+    if (!itemsToRender.length) {
+      listEl.innerHTML = `<div class="empty">Chưa có câu nào làm sai. Cứ làm bài ở các tab Bài 6 – Bài 10 nhé!</div>`;
+      return;
+    }
+  } else {
+    filterBar.style.display = "flex";
+    const meta = LESSON_META.find(m => m.id === activeLesson);
+    const inLesson = QUESTIONS.map((q, idx) => ({ q, idx })).filter(x => x.q.lesson === activeLesson);
+    document.getElementById("banner").innerHTML = `<h2>${meta.full}</h2><p>${inLesson.length} câu hỏi (gồm trắc nghiệm nhiều lựa chọn và Đúng/Sai). Chọn 1 lần sẽ khóa đáp án, không chọn lại được.</p>`;
+
+    itemsToRender = inLesson.filter(({ q, idx }) => {
+      if (activeFilter === "todo") return !isQuestionAnswered(q, idx, store);
+      if (activeFilter === "wrong") return isQuestionWrong(q, idx, store);
+      return true;
+    });
+
+    if (!itemsToRender.length) {
+      listEl.innerHTML = `<div class="empty">Không có câu hỏi nào phù hợp bộ lọc hiện tại.</div>`;
+      return;
+    }
   }
 
   const letters = ["A", "B", "C", "D"];
-  listEl.innerHTML = filtered.map(({ q, idx }) => {
-    const a = answers[getKey(idx)];
+  listEl.innerHTML = itemsToRender.map(({ q, idx }) => {
+    const a = store[getKey(idx)];
+    const lessonTag = activeLesson === "wrong" ? `Bài ${q.lesson} · ` : "";
     if (q.type === "mcq") {
       const answered = a !== undefined;
       const optsHtml = q.opts.map((opt, oi) => {
@@ -770,8 +883,9 @@ function renderList() {
         if (answered) {
           if (oi === q.ans) cls = "correct";
           else if (oi === a) cls = "wrong";
+          else cls = "locked-dim";
         }
-        return `<button class="opt ${cls}" onclick="pickMcq(${idx}, ${oi})">
+        return `<button class="opt ${cls}" ${answered ? "disabled" : ""} onclick="pickMcq(${idx}, ${oi})">
           <span class="opt-key">${letters[oi]}</span>
           <span>${opt}</span>
         </button>`;
@@ -779,11 +893,11 @@ function renderList() {
       let fb = "";
       if (answered) {
         if (a === q.ans) fb = `<div class="feedback ok">✓ Chính xác! Đáp án đúng là <b>${letters[q.ans]}</b>.</div>`;
-        else fb = `<div class="feedback bad">✗ Chưa đúng. Đáp án đúng là <b>${letters[q.ans]}. ${q.opts[q.ans]}</b></div>`;
+        else fb = `<div class="feedback bad">✗ Chưa đúng (đã khóa đáp án). Đáp án đúng là <b>${letters[q.ans]}. ${q.opts[q.ans]}</b></div>`;
       }
       return `<div class="q-card">
         <div class="q-meta">
-          <span class="badge">${q.level} · Trắc nghiệm</span>
+          <span class="badge">${lessonTag}${q.level} · Trắc nghiệm</span>
           ${q.note ? `<span class="q-note">${q.note}</span>` : ""}
         </div>
         <div class="q-text">${q.q}</div>
@@ -793,19 +907,20 @@ function renderList() {
     } else {
       const rowsHtml = q.items.map((it, sIdx) => {
         const picked = a ? a[sIdx] : undefined;
+        const locked = picked !== undefined;
         let rCls = "";
-        if (picked !== undefined) rCls = (picked === it.ans) ? "ok" : "bad";
+        if (locked) rCls = (picked === it.ans) ? "ok" : "bad";
         return `<div class="tf-row ${rCls}">
           <div class="tf-text">${it.t}</div>
           <div class="tf-btns">
-            <button class="tf-btn ${picked === true ? (it.ans === true ? 'sel-ok' : 'sel-bad') : ''}" onclick="pickTf(${idx}, ${sIdx}, true)">Đúng</button>
-            <button class="tf-btn ${picked === false ? (it.ans === false ? 'sel-ok' : 'sel-bad') : ''}" onclick="pickTf(${idx}, ${sIdx}, false)">Sai</button>
+            <button class="tf-btn ${picked === true ? (it.ans === true ? 'sel-ok' : 'sel-bad') : ''}" ${locked ? "disabled" : ""} onclick="pickTf(${idx}, ${sIdx}, true)">Đúng</button>
+            <button class="tf-btn ${picked === false ? (it.ans === false ? 'sel-ok' : 'sel-bad') : ''}" ${locked ? "disabled" : ""} onclick="pickTf(${idx}, ${sIdx}, false)">Sai</button>
           </div>
         </div>`;
       }).join("");
       return `<div class="q-card">
         <div class="q-meta">
-          <span class="badge tf">${q.level} · Đúng / Sai</span>
+          <span class="badge tf">${lessonTag}${q.level} · Đúng / Sai</span>
           ${q.note ? `<span class="q-note">${q.note}</span>` : ""}
         </div>
         <div class="q-text">${q.q}</div>
